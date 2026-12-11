@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import platform
 import re
 import secrets
 import shutil
@@ -514,11 +515,17 @@ def cmd_doctor() -> int:
         shutil.which("mysqldump") is not None or shutil.which("mariadb-dump") is not None,
         "mysqldump",
     )
-    check(shutil.which("sudo") is not None, "sudo")
+    if os.name != "nt":
+        check(shutil.which("sudo") is not None, "sudo")
     print("Host")
-    arch = subprocess.run(["uname", "-m"], capture_output=True, text=True, check=False)
-    machine = arch.stdout.strip()
-    check(machine == "x86_64", "cpu", f"{machine or 'unknown'} is not x86_64")
+    if os.name == "nt":
+        machine = platform.machine()
+        cpu_ok = machine in {"AMD64", "x86_64"}
+    else:
+        arch = subprocess.run(["uname", "-m"], capture_output=True, text=True, check=False)
+        machine = arch.stdout.strip()
+        cpu_ok = machine == "x86_64"
+    check(cpu_ok, "cpu", f"{machine or 'unknown'} is not x86_64")
     try:
         info = subprocess.run(
             ["docker", "info"],
@@ -595,6 +602,20 @@ def cmd_doctor() -> int:
         print(f"{problems} check(s) need attention. ./setup.sh host installs packages and the host files.")
         return 1
     print("Doctor found nothing missing.")
+    return 0
+
+
+def cmd_host() -> int:
+    if os.name == "nt":
+        if shutil.which("docker") is None:
+            print("ERROR: docker is required", file=sys.stderr)
+            return 1
+        print("docker build -f docker/alpha-core/Dockerfile -t wow-alpha-core .")
+        return 0
+    for name in ("install-packages.sh", "host-setup.sh"):
+        result = subprocess.run([str(ROOT / "scripts" / name)], check=False)
+        if result.returncode != 0:
+            return result.returncode
     return 0
 
 
@@ -1065,6 +1086,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Operator actions for setup.sh")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
+    sub.add_parser("host")
     sub.add_parser("generate-passwords")
     sub.add_parser("clients")
     players = sub.add_parser("players")
@@ -1116,6 +1138,8 @@ def main(argv: list[str]) -> int:
     try:
         if args.cmd == "doctor":
             return cmd_doctor()
+        if args.cmd == "host":
+            return cmd_host()
         if args.cmd == "generate-passwords":
             return cmd_generate_passwords()
         if args.cmd == "clients":
