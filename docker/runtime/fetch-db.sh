@@ -4,7 +4,7 @@
 # CMaNGOS clones classic-db / tbc-db from the public URLs in repos.sh
 # into servers/<short>/db. An existing clone is retargeted, not replaced.
 # Trinity cores download a matching GitHub TDB release into sql/dumps/.
-# WoD unpacks the Firestorm rar/zip already shipped in sql/base/.
+# WoD checks out sql/base on the core branch. It does not download a TDB release.
 #
 # Usage (from repo root, or via setup.sh):
 #   ./docker/runtime/fetch-db.sh                  # all
@@ -214,10 +214,36 @@ download_github_assets() {
   [[ "$got" -eq 1 ]]
 }
 
+# Sparse checkout of the core branch's sql/base. A dump placed in
+# servers/<short>/sql/base by hand is not this source.
+prepare_wod_sql_base() {
+  local short="$1"
+  local url ref dest
+  repo_lookup "$CATALOG_CORE" || die "${short}: no public core repo"
+  url="$REPO_URL"
+  ref="${CATALOG_DB_BRANCH:-$REPO_REF}"
+  [[ -n "$CATALOG_DB_REPO" ]] || die "${short}: missing core owner/repo for sql/base"
+  [[ -n "$ref" ]] || die "${short}: missing core branch for sql/base"
+  dest="${ROOT}/.run/src/${CATALOG_CORE}"
+  mkdir -p "${ROOT}/.run/src"
+  if [[ -d "${dest}/.git" ]]; then
+    log "Updating ${CATALOG_CORE} sql/base (${ref})"
+    git -C "$dest" remote set-url origin "$url"
+    git -C "$dest" fetch --depth 1 origin "+refs/heads/${ref}:refs/remotes/origin/${ref}"
+    git -C "$dest" checkout -f "origin/${ref}"
+  else
+    rm -rf "$dest"
+    log "Cloning ${CATALOG_CORE} sql/base (${ref})"
+    git clone --depth 1 --filter=blob:none --sparse --branch "$ref" "$url" "$dest"
+  fi
+  git -C "$dest" sparse-checkout set sql/base
+  [[ -d "${dest}/sql/base" ]] || die "${short}: core checkout has no sql/base"
+  WOD_SQL_BASE="${dest}/sql/base"
+}
+
 unpack_wod() {
   local short="$1"
-  local base="${ROOT}/servers/${short}/sql/base"
-  local dumps
+  local base dumps
   dumps="$(dumps_dir "$short")"
   mkdir -p "$dumps"
   if [[ "$FORCE" -eq 0 ]] \
@@ -226,6 +252,8 @@ unpack_wod() {
     log "WoD dumps already unpacked in sql/dumps"
     return 0
   fi
+  prepare_wod_sql_base "$short"
+  base="$WOD_SQL_BASE"
   if [[ "$FORCE" -eq 1 ]]; then
     retire_sql_dumps "$short"
   fi
@@ -261,6 +289,13 @@ fetch_one() {
     die "${short}: VMaNGOS has no full-world git dump in this lab. Refusing to fetch so classic-db is not reused. Build can still compile the core."
   fi
 
+  # sql/base from the core checkout. Do not download a TDB release asset,
+  # and do not treat a hand-dropped servers/<short>/sql/base as the source.
+  if [[ "$CATALOG_DB_KIND" == "wod" ]]; then
+    unpack_wod "$short"
+    return 0
+  fi
+
   if [[ "$FORCE" -eq 0 ]] && has_world_dump "$short"; then
     log "World dump already present for ${short} — skip (pass --force to refetch)"
     return 0
@@ -282,9 +317,6 @@ fetch_one() {
         fi
         return 1
       fi
-      ;;
-    wod)
-      unpack_wod "$short"
       ;;
     skyfire)
       sf_dumps="$(dumps_dir "$short")"
