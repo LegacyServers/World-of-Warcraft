@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import os
 import subprocess
@@ -73,6 +74,44 @@ class ConfTests(unittest.TestCase):
         self.assertIn("wotlk-classic", shorts)
         for short in ("tbc-classic", "tbc-anniversary", "mop-classic"):
             self.assertNotIn(short, shorts)
+
+    def test_forever_and_turtle_match_catalog(self):
+        projects = {item.id: item for item in self.mod.load_projects()}
+        realms = {item.short: item for item in self.mod.load_catalog()}
+        expect = {
+            "forever": {
+                "id": "ForeverCore",
+                "kind": "trinity",
+                "image": "wow-forevercore",
+                "client": "WoWForeverStressTest",
+                "db_kind": "bundled",
+                "loopback": "127.0.0.18",
+            },
+            "turtle": {
+                "id": "tortoise-wow",
+                "kind": "cmangos",
+                "image": "wow-tortoise-wow",
+                "client": "World-of-Warcraft-1.18.1",
+                "db_kind": "bundled",
+                "loopback": "127.0.0.19",
+            },
+        }
+        for short, want in expect.items():
+            project = projects[want["id"]]
+            realm = realms[short]
+            self.assertEqual(project.short, short)
+            self.assertTrue(project.selectable, short)
+            self.assertTrue(project.is_default, short)
+            self.assertEqual(project.id, realm.core, short)
+            self.assertEqual(project.kind, want["kind"], short)
+            self.assertEqual(project.kind, realm.kind, short)
+            self.assertEqual(project.image, want["image"], short)
+            self.assertEqual(project.image, realm.image, short)
+            self.assertEqual(project.client, want["client"], short)
+            self.assertEqual(project.client, realm.client, short)
+            self.assertEqual(project.db_kind, want["db_kind"], short)
+            self.assertEqual(project.db_kind, realm.db_kind, short)
+            self.assertEqual(realm.loopback, want["loopback"], short)
 
 
 class CommandTests(unittest.TestCase):
@@ -155,6 +194,38 @@ class CommandTests(unittest.TestCase):
         self.assertIn("reimport", check.stderr)
         self.assertNotIn("compose", check.stderr.lower())
         self.assertNotIn("down -v", check.stderr)
+
+    def test_forever_client_build_gate(self):
+        folder = self.clients / "WoWForeverStressTest" / "WowForever"
+        folder.mkdir(parents=True)
+        info = folder / ".build.info"
+        header = "Branch!STRING:0|Active!DEC:1|Version!STRING:0|Product!STRING:0\n"
+        info.write_text(header + "us|1|1.60.1.71139|wowf\n", encoding="utf-8")
+        allowed = self.run_selector("--launch-check", "forever")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertNotIn("refusing to launch", allowed.stderr)
+
+        info.write_text(header + "us|1|1.60.1.70938|wowf\n", encoding="utf-8")
+        refused = self.run_selector("--launch-check", "forever")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("refusing to launch", refused.stderr)
+
+    def test_turtle_dbc_gate(self):
+        dbc = self.servers / "turtle" / "dbc"
+        dbc.mkdir(parents=True)
+        empty = self.run_selector("--launch-check", "turtle")
+        self.assertNotEqual(empty.returncode, 0)
+        self.assertIn("refusing to launch", empty.stderr)
+
+        payload = b"turtle-dbc"
+        digest = hashlib.sha256(payload).hexdigest()
+        (dbc / "Spell.dbc").write_bytes(payload)
+        manifest = Path(self.tmp.name) / "dbc-manifest.txt"
+        manifest.write_text(f"# temp\nSpell.dbc {digest}\n", encoding="utf-8")
+        self.env["WOW_TURTLE_DBC_MANIFEST"] = str(manifest)
+        allowed = self.run_selector("--launch-check", "turtle")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.assertNotIn("refusing to launch", allowed.stderr)
 
 
 class CatalogBashTests(unittest.TestCase):

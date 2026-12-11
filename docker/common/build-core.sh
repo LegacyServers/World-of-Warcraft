@@ -4,7 +4,7 @@
 #
 # Required env:
 #   CORE_NAME   - output folder name (e.g. azerothcore-wotlk)
-#   CORE_KIND   - trinity | cmangos | azerothcore | skyfire | alpha | vmangos | mangosthree | rustycore
+#   CORE_KIND   - trinity | cmangos | azerothcore | skyfire | alpha | vmangos | mangosthree | rustycore | tortoise
 #   CORE_BRANCH - fallback ref; public builds use docker/common/repos.sh
 # Optional:
 #   GIT_BASE    - mirror prefix. Empty uses the public URL in repos.sh.
@@ -1342,6 +1342,115 @@ build_skyfire() {
   ls -la "${prefix}/bin" 2>/dev/null || ls -la "$prefix" || true
 }
 
+# tortoise-wow CMake has USE_EXTRACTORS, not BUILD_GAME_SERVER / BUILD_LOGIN_SERVER /
+# BUILD_EXTRACTORS / BUILD_PLAYERBOTS. Those CMaNGOS flags do not build mapextractor.
+# Playerbots stay off. Catalog kind remains cmangos; only this Dockerfile sets CORE_KIND=tortoise.
+stage_tortoise_sql() {
+  local src="$1" prefix="$2"
+  mkdir -p "${prefix}/sql/base"
+  python3 - "$src" "${prefix}/sql/base" <<'PY'
+import pathlib, re, sys
+src = pathlib.Path(sys.argv[1])
+base = pathlib.Path(sys.argv[2])
+dump = src / "sql" / "create_databases.sql"
+if not dump.is_file():
+    sys.stderr.write("tortoise sql/create_databases.sql is missing\n")
+    sys.exit(1)
+db_re = re.compile(r"CREATE DATABASE\b.*`([^`]+)`", re.I)
+sections = {}
+current = None
+buf = []
+
+def flush():
+    if current is not None:
+        sections[current] = list(buf)
+
+for line in dump.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True):
+    match = db_re.search(line)
+    if match:
+        flush()
+        current = match.group(1)
+        buf = []
+        continue
+    if current is not None:
+        buf.append(line)
+flush()
+
+def keep(line):
+    stripped = line.lstrip().upper()
+    if stripped.startswith("CREATE DATABASE") or stripped.startswith("USE "):
+        return False
+    return True
+
+def write_chunks(path, chunks):
+    with path.open("w", encoding="utf-8") as out:
+        for chunk in chunks:
+            if isinstance(chunk, str):
+                if keep(chunk):
+                    out.write(chunk)
+                continue
+            with chunk.open("r", encoding="utf-8", errors="replace") as inp:
+                for line in inp:
+                    if keep(line):
+                        out.write(line)
+            out.write("\n")
+
+needed = ("tw_logon", "tw_char", "tw_world")
+for key in needed:
+    if key not in sections:
+        sys.stderr.write(f"create_databases.sql has no {key} section\n")
+        sys.exit(1)
+write_chunks(base / "realmd.sql", sections["tw_logon"])
+write_chunks(base / "characters.sql", sections["tw_char"])
+world_files = sorted((src / "sql" / "base").glob("*.sql"))
+if not world_files:
+    sys.stderr.write("tortoise sql/base has no world SQL\n")
+    sys.exit(1)
+write_chunks(base / "mangos.sql", sections["tw_world"] + world_files)
+if "tw_logs" in sections:
+    write_chunks(base / "logs.sql", sections["tw_logs"])
+for name in ("realmd.sql", "characters.sql", "mangos.sql"):
+    if (base / name).stat().st_size <= 0:
+        sys.stderr.write(f"tortoise sql/base/{name} is empty\n")
+        sys.exit(1)
+PY
+}
+
+build_tortoise() {
+  local src="${SRC_ROOT}/${CORE_NAME}"
+  local bdir="${BUILD_ROOT}/${CORE_NAME}"
+  local prefix="${SERVERS_ROOT}/${CORE_NAME}"
+
+  clone_repo "$CORE_NAME" "$CORE_BRANCH" "$src"
+  rm -rf "$bdir"
+  mkdir -p "$bdir" "$prefix"
+
+  log "Configuring ${CORE_NAME} (tortoise-wow, USE_EXTRACTORS, playerbots off)"
+  cmake -S "$src" -B "$bdir" -G Ninja \
+    -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
+    -DCMAKE_INSTALL_PREFIX="$prefix" \
+    -DUSE_EXTRACTORS=ON \
+    -DUSE_SCRIPTS=ON \
+    -DUSE_STD_MALLOC=ON \
+    -DBUILD_ELUNA=OFF \
+    -DMODULES=disabled \
+    -DUSE_PCH=ON
+
+  log "Building ${CORE_NAME} (jobs=$JOBS)"
+  cmake --build "$bdir" --config "$BUILD_TYPE" -j"$JOBS"
+  log "Installing ${CORE_NAME}"
+  cmake --install "$bdir" --config "$BUILD_TYPE"
+  copy_sql "$src" "$prefix"
+  stage_tortoise_sql "$src" "$prefix"
+  local bin
+  for bin in realmd mangosd mapextractor; do
+    [[ -x "${prefix}/bin/${bin}" ]] || die "tortoise install is missing bin/${bin}"
+  done
+
+  log "Done: ${CORE_NAME} -> ${prefix}"
+  ls -la "${prefix}/bin" 2>/dev/null || ls -la "$prefix" || true
+}
+
 build_alpha() {
   local src="${SRC_ROOT}/${CORE_NAME}"
   local prefix="${SERVERS_ROOT}/${CORE_NAME}"
@@ -1419,7 +1528,8 @@ main() {
     vmangos)     build_vmangos ;;
     mangosthree) build_mangosthree ;;
     rustycore)   build_rustycore ;;
-    *)           die "Unknown CORE_KIND: $CORE_KIND (expected trinity|cmangos|azerothcore|skyfire|alpha|vmangos|mangosthree|rustycore)" ;;
+    tortoise)    build_tortoise ;;
+    *)           die "Unknown CORE_KIND: $CORE_KIND (expected trinity|cmangos|azerothcore|skyfire|alpha|vmangos|mangosthree|rustycore|tortoise)" ;;
   esac
 
   log "Build product: ${SERVERS_ROOT}/${CORE_NAME}"

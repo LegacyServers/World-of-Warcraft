@@ -42,6 +42,8 @@ cmangos-playerbots|https://github.com/cmangos/playerbots.git|master|branch
 TrinityCore-Classic|https://github.com/TrinityCoreClassic/core.git|vanilla_classic|branch
 TrinityCore-WotLK-Classic|https://github.com/TrinityCoreLegacy/TrinityCore.git|3.4.3|branch
 RustyCore|https://github.com/alseif0x/rustycore.git|3.4.3|branch
+ForeverCore|https://github.com/Karrz1/TrinityCore.git|forever|branch
+tortoise-wow|https://github.com/tortoise-wow/tortoise-wow.git|main|branch
 EOF
 }
 

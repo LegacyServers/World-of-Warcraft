@@ -64,7 +64,7 @@ from this checkout. It is not a hardcoded `/mnt/wow-nvme/WoW`.
   stays put. The fstab type comes from the disk, not a hardcoded `ext4`.
   `WOW_TREE` is that mount plus the repo's path relative to the filesystem.
 
-Both layouts install loopback addresses `127.0.0.2`–`127.0.0.17`, `/etc/hosts`
+Both layouts install loopback addresses `127.0.0.2`–`127.0.0.19`, `/etc/hosts`
 names (`short.local` only), and HAProxy config. `/etc/wow/volume.env` records
 the discovered `WOW_VOLUME_UUID` (empty on an internal disk unless you pinned
 one), `WOW_VOLUME_MOUNT`, `WOW_TREE`, and `WOW_MEDIA_USER`.
@@ -142,6 +142,8 @@ Each expansion reads exactly one client directory:
 | dragonflight | `clients/World-of-Warcraft-10.2.7` |
 | warwithin | `clients/World-of-Warcraft-11.2.7` |
 | midnight | `clients/World-of-Warcraft-12.x.x` |
+| forever | `clients/WoWForeverStressTest` |
+| turtle | `clients/World-of-Warcraft-1.18.1` |
 
 The client root is the directory that contains `Data/`. These layouts also
 work: `data/`, `World of Warcraft/Data`, `_retail_/Data`, `_classic_/Data`.

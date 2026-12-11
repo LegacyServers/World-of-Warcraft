@@ -17,6 +17,7 @@ Launch refuses when servers/<short>/.core-id does not match that overlay.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import re
 import shlex
@@ -588,8 +589,74 @@ def _versions_match(expect: str, versions: list[str]) -> bool:
     return any(version == expect or version.startswith(expect + ".") for version in versions)
 
 
+def _turtle_dbc_manifest() -> Path:
+    override = os.environ.get("WOW_TURTLE_DBC_MANIFEST", "").strip()
+    if override:
+        return Path(override)
+    return ROOT / "docker" / "tortoise-wow" / "dbc-1.18.1.7272.sha256"
+
+
+def _parse_dbc_manifest(path: Path) -> list[tuple[str, str]]:
+    rows: list[tuple[str, str]] = []
+    if not path.is_file():
+        return rows
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) != 2 or not re.fullmatch(r"[0-9a-fA-F]{64}", parts[1]):
+            continue
+        name = parts[0]
+        if name in {".", ".."} or "/" in name or "\\" in name:
+            continue
+        rows.append((name, parts[1].lower()))
+    return rows
+
+
+def _turtle_dbc_error(project: Project) -> str | None:
+    """Refuse launch until servers/turtle/dbc matches the 1.18.1.7272 manifest."""
+    rows = _parse_dbc_manifest(_turtle_dbc_manifest())
+    dbc = servers_dir() / "turtle" / "dbc"
+    missing: list[str] = []
+    mismatched: list[str] = []
+    if not rows:
+        missing.append("manifest")
+    else:
+        for name, digest in rows:
+            path = dbc / name
+            if not path.is_file():
+                missing.append(name)
+                continue
+            actual = hashlib.sha256(path.read_bytes()).hexdigest()
+            if actual != digest:
+                mismatched.append(name)
+    if not missing and not mismatched:
+        return None
+    detail: list[str] = []
+    if missing:
+        shown_missing = ", ".join(missing[:8])
+        if len(missing) > 8:
+            shown_missing += "…"
+        detail.append("missing " + shown_missing)
+    if mismatched:
+        shown_bad = ", ".join(mismatched[:8])
+        if len(mismatched) > 8:
+            shown_bad += "…"
+        detail.append("hash mismatch " + shown_bad)
+    shown = "; ".join(detail) if detail else "unreadable"
+    return (
+        f"{project.short}: refusing to launch. Core expects 1.18.1.7272 DBC; "
+        f"servers/turtle/dbc is {shown}. {project.notes}"
+    )
+
+
 def check_client_build(project: Project) -> str | None:
     """Return an error string when launch must stop. Warnings go to stderr and return None."""
+    if project.short == "turtle":
+        dbc_error = _turtle_dbc_error(project)
+        if dbc_error:
+            return dbc_error
     if not project.expect_build or project.launch_policy == "ok":
         return None
     versions = client_versions(project.client)

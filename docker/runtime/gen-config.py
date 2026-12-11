@@ -72,6 +72,8 @@ def patch_common(text: str, *, is_world: bool, kind: str, short: str) -> str:
         if hotfix not in ("", "none"):
             text = set_conf_key(text, "HotfixDatabaseInfo", db_info(f"{short}_{hotfix}"))
         text = set_conf_key(text, "WorldServerPort", env("WOW_WORLD_PORT", "8085"))
+        if short == "forever":
+            text = set_conf_key(text, "RealmID", "70")
         text = set_conf_key(text, "DataDir", q(env("WOW_DATA_DIR", ".")))
         text = set_conf_key(text, "LogsDir", q("logs"))
         # 0: no CLI (stdin EOF would shut the world down). Process stays in Master::Run.
