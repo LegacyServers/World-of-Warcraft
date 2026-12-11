@@ -3,6 +3,9 @@
 #
 # CMaNGOS clones classic-db / tbc-db from the public URLs in repos.sh
 # into servers/<short>/db. An existing clone is retargeted, not replaced.
+# VMaNGOS downloads the db-<hex>.zip asset from vmangos/core tag db_latest.
+# It does not download db-sqlite-*.zip, brotalnia/database, or classic-db.
+# MaNGOS Three clones mangosthree/database. Init imports that clone's World.
 # Trinity cores download a matching GitHub TDB release into sql/dumps/.
 # WoD checks out sql/base on the core branch. It does not download a TDB release.
 #
@@ -21,6 +24,11 @@ source "${RUNTIME}/catalog.sh"
 source "${ROOT}/docker/common/repos.sh"
 # shellcheck disable=SC1091
 source "${RUNTIME}/lib.sh"
+
+# Tests point dumps at a temp tree. Catalog and repos.sh stay in this checkout.
+if [[ -n "${WOW_FETCH_ROOT:-}" ]]; then
+  ROOT="${WOW_FETCH_ROOT}"
+fi
 
 GIT_BASE="${GIT_BASE:-}"
 FORCE="${FORCE:-0}"
@@ -214,6 +222,85 @@ download_github_assets() {
   [[ "$got" -eq 1 ]]
 }
 
+# db_latest on vmangos/core. Exactly one asset named db-<hex>.zip.
+# db-sqlite-*.zip is the SQLite snapshot and is never selected.
+fetch_vmangos_db() {
+  local short="$1"
+  local dumps json url name out sql list token
+  local -a curl_hdr
+  dumps="$(dumps_dir "$short")"
+  mkdir -p "$dumps"
+  if [[ "$FORCE" -eq 0 ]]; then
+    sql="$(find "$dumps" -type f -iname 'mangos.sql' ! -path '*/old/*' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
+    if [[ -n "$sql" && -f "$sql" ]]; then
+      log "VMaNGOS world SQL already present for ${short} — skip (pass --force to refetch)"
+      return 0
+    fi
+  fi
+  json="$(mktemp)"
+  list="$(mktemp)"
+  curl_hdr=(-H "Accept: application/vnd.github+json" -H "User-Agent: wow-setup")
+  token="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+  if [[ -n "$token" ]]; then
+    curl_hdr+=(-H "Authorization: Bearer ${token}")
+  fi
+  if ! curl -fsSL --retry 4 --retry-delay 2 "${curl_hdr[@]}" \
+      -o "$json" \
+      "https://api.github.com/repos/vmangos/core/releases/tags/db_latest"; then
+    rm -f "$json" "$list"
+    die "${short}: could not read vmangos/core release db_latest. Not using classic-db or a sqlite zip."
+  fi
+  if ! python3 - "$json" >"$list" <<'PY'
+import json
+import re
+import sys
+
+path = sys.argv[1]
+with open(path, encoding="utf-8") as handle:
+    rel = json.load(handle)
+if not isinstance(rel, dict):
+    sys.stderr.write("vmangos db_latest response was not a release object\n")
+    sys.exit(2)
+pat = re.compile(r"^db-[0-9a-fA-F]+\.zip$")
+chosen = []
+for asset in rel.get("assets") or []:
+    if not isinstance(asset, dict):
+        continue
+    name = asset.get("name") or ""
+    url = asset.get("browser_download_url") or ""
+    if "sqlite" in name.lower():
+        continue
+    if pat.fullmatch(name) and url:
+        chosen.append((url, name))
+if len(chosen) != 1:
+    sys.stderr.write("vmangos db_latest did not have exactly one db-<hex>.zip\n")
+    sys.exit(2)
+print(f"{chosen[0][0]}\t{chosen[0][1]}")
+PY
+  then
+    rm -f "$json" "$list"
+    die "${short}: vmangos/core tag db_latest has no db-<hex>.zip. Not using classic-db or a sqlite zip."
+  fi
+  rm -f "$json"
+  IFS=$'\t' read -r url name <"$list"
+  rm -f "$list"
+  [[ -n "$url" && -n "$name" ]] || die "${short}: empty VMaNGOS asset"
+  case "$name" in
+    db-sqlite-*) die "${short}: refused sqlite asset ${name}" ;;
+    db-*.zip) ;;
+    *) die "${short}: refused unexpected asset ${name}" ;;
+  esac
+  out="${dumps}/${name}"
+  if [[ ! -f "$out" || "$FORCE" -eq 1 ]]; then
+    download "$url" "$out"
+  else
+    log "Have ${out#"${ROOT}/"}"
+  fi
+  extract_archive "$out" "$dumps"
+  [[ -n "$(find "$dumps" -type f -iname 'mangos.sql' ! -path '*/old/*' 2>/dev/null | head -n 1 || true)" ]] \
+    || die "${short}: db-<hex>.zip did not contain mangos.sql"
+}
+
 # Sparse checkout of the core branch's sql/base. A dump placed in
 # servers/<short>/sql/base by hand is not this source.
 prepare_wod_sql_base() {
@@ -279,14 +366,16 @@ fetch_one() {
   if [[ "$CATALOG_DB_KIND" == "cmangos" || "$CATALOG_DB_KIND" == "mangosthree" ]]; then
     [[ -n "$CATALOG_DB_REPO" ]] || die "${short}: missing db_repo"
     if [[ "$CATALOG_DB_KIND" == "mangosthree" ]]; then
-      log "${short}: cloning MaNGOS Three database. It is not imported automatically."
+      log "${short}: cloning MaNGOS Three database (World is imported; classic-db is not)"
     fi
     clone_cmangos_db "$short" "$CATALOG_DB_REPO" "${CATALOG_DB_BRANCH:-master}"
     return 0
   fi
 
   if [[ "$CATALOG_DB_KIND" == "vmangos" ]]; then
-    die "${short}: VMaNGOS has no full-world git dump in this lab. Refusing to fetch so classic-db is not reused. Build can still compile the core."
+    log "${short}: downloading VMaNGOS db-<hex>.zip from vmangos/core tag db_latest"
+    fetch_vmangos_db "$short"
+    return 0
   fi
 
   # sql/base from the core checkout. Do not download a TDB release asset,

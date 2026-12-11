@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import tempfile
@@ -271,6 +272,241 @@ fi
             self.assertIn("BEST_EFFORT_OK", proc.stdout)
             self.assertNotIn("ABORT_MISSED", proc.stdout)
             self.assertNotIn("BEST_EFFORT_FAILED", proc.stdout)
+
+
+class VmangoImportTests(unittest.TestCase):
+    def test_vmangos_fetches_db_latest(self) -> None:
+        fetch = ROOT / "docker" / "runtime" / "fetch-db.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            curl_log = root / "curl.log"
+            release = root / "release.json"
+            release.write_text(
+                json.dumps(
+                    {
+                        "tag_name": "db_latest",
+                        "assets": [
+                            {
+                                "name": "db-sqlite-a01f5fd.zip",
+                                "browser_download_url": (
+                                    "https://github.com/vmangos/core/releases/download/"
+                                    "db_latest/db-sqlite-a01f5fd.zip"
+                                ),
+                            },
+                            {
+                                "name": "db-a01f5fd.zip",
+                                "browser_download_url": (
+                                    "https://github.com/vmangos/core/releases/download/"
+                                    "db_latest/db-a01f5fd.zip"
+                                ),
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            curl = bindir / "curl"
+            curl.write_text(
+                """#!/bin/bash
+out=""
+url=""
+prev=""
+for arg in "$@"; do
+  if [[ -n "$prev" ]]; then
+    if [[ "$prev" == "-o" ]]; then
+      out="$arg"
+    fi
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    -o) prev="-o" ;;
+    -H|--retry|--retry-delay|-C|--connect-timeout) prev="skip" ;;
+    http://*|https://*) url="$arg" ;;
+  esac
+done
+printf '%s\\n' "$url" >> "$CURL_LOG"
+case "$url" in
+  https://api.github.com/repos/vmangos/core/releases/tags/db_latest)
+    if [[ -n "$out" ]]; then
+      cp "$RELEASE_JSON" "$out"
+    else
+      cat "$RELEASE_JSON"
+    fi
+    ;;
+  https://github.com/vmangos/core/releases/download/db_latest/db-a01f5fd.zip)
+    [[ -n "$out" ]] || exit 1
+    python3 - "$out" <<'PY'
+import sys
+import zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as archive:
+    archive.writestr("mysql-dump/mangos.sql", "WORLD_SQL_MARKER\\n")
+    archive.writestr("mysql-dump/logon.sql", "LOGON_SQL_MARKER\\n")
+    archive.writestr("mysql-dump/characters.sql", "CHARACTERS_SQL_MARKER\\n")
+PY
+    ;;
+  *)
+    printf 'unexpected %s\\n' "$url" >> "$CURL_LOG"
+    exit 1
+    ;;
+esac
+""",
+                encoding="utf-8",
+            )
+            git = bindir / "git"
+            git.write_text(
+                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$CURL_LOG\"\nexit 99\n",
+                encoding="utf-8",
+            )
+            curl.chmod(0o755)
+            git.chmod(0o755)
+            selection = root / "selection.conf"
+            selection.write_text("vanilla|vmangos|\n", encoding="utf-8")
+            env = os.environ.copy()
+            env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+            env["CURL_LOG"] = str(curl_log)
+            env["RELEASE_JSON"] = str(release)
+            env["WOW_FETCH_ROOT"] = str(root / "tree")
+            env["WOW_SELECTION_FILE"] = str(selection)
+            env.pop("GITHUB_TOKEN", None)
+            env.pop("GH_TOKEN", None)
+            proc = subprocess.run(
+                ["bash", str(fetch), "--only", "vanilla"],
+                cwd=ROOT,
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            log = curl_log.read_text(encoding="utf-8")
+            self.assertIn(
+                "https://api.github.com/repos/vmangos/core/releases/tags/db_latest",
+                log,
+            )
+            self.assertIn("db-a01f5fd.zip", log)
+            self.assertNotIn("sqlite", log)
+            self.assertNotIn("brotalnia", log + proc.stdout + proc.stderr)
+            self.assertNotIn("classic-db", proc.stdout + proc.stderr)
+            world = root / "tree" / "servers" / "vanilla" / "sql" / "dumps" / "mysql-dump" / "mangos.sql"
+            self.assertEqual(world.read_text(encoding="utf-8"), "WORLD_SQL_MARKER\n")
+            dumps = root / "tree" / "servers" / "vanilla" / "sql" / "dumps"
+            names = [path.name for path in dumps.iterdir()]
+            self.assertIn("db-a01f5fd.zip", names)
+            self.assertFalse(any("sqlite" in name for name in names))
+
+    def test_missing_world_sql_exits_before_a_drop(self) -> None:
+        init = ROOT / "docker" / "runtime" / "init-db.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            log = root / "mysql.log"
+            bindir = root / "bin"
+            bindir.mkdir()
+            mysql = bindir / "mysql"
+            mysql.write_text(
+                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$MYSQL_LOG\"\nexit 0\n",
+                encoding="utf-8",
+            )
+            mysql.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+            env["MYSQL_LOG"] = str(log)
+            env.pop("WOW_TREE", None)
+            env["WOW_SHORT"] = "vanilla"
+            env["WOW_KIND"] = "cmangos"
+            env["WOW_ROOT"] = str(root / "realm")
+            for kind in ("vmangos", "mangosthree"):
+                env["WOW_DB_KIND"] = kind
+                proc = subprocess.run(
+                    ["bash", str(init)],
+                    cwd=ROOT,
+                    env=env,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0, kind + proc.stdout + proc.stderr)
+                self.assertIn("Nothing was dropped", proc.stderr)
+            text = log.read_text(encoding="utf-8") if log.is_file() else ""
+            self.assertNotIn("DROP", text)
+
+    def test_vmangos_import_leaves_existing_auth(self) -> None:
+        init = ROOT / "docker" / "runtime" / "init-db.sh"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            realm = root / "realm"
+            dump = realm / "sql" / "dumps" / "mysql-dump"
+            dump.mkdir(parents=True)
+            (realm / "bin").mkdir()
+            (dump / "mangos.sql").write_text("WORLD_SQL_MARKER\n", encoding="utf-8")
+            (dump / "logon.sql").write_text("LOGON_SQL_MARKER\n", encoding="utf-8")
+            (dump / "characters.sql").write_text("CHARACTERS_SQL_MARKER\n", encoding="utf-8")
+            log = root / "mysql.log"
+            bindir = root / "fakebin"
+            bindir.mkdir()
+            mysql = bindir / "mysql"
+            mysql.write_text(
+                r"""#!/bin/bash
+printf 'ARGV %s\n' "$*" >> "$MYSQL_LOG"
+sql=""
+prev=""
+for arg in "$@"; do
+  if [[ -n "$prev" ]]; then
+    if [[ "$prev" == "-e" ]]; then
+      sql="$arg"
+    fi
+    prev=""
+    continue
+  fi
+  case "$arg" in
+    -e) prev="-e" ;;
+  esac
+done
+if [[ -n "$sql" ]]; then
+  if [[ "$sql" == *information_schema.tables* ]]; then
+    if [[ "$sql" == *"table_name='account'"* || "$sql" == *"table_name='accounts'"* ]]; then
+      printf '%s\n' "${AUTH_SCHEMA:-0}"
+      exit 0
+    fi
+    printf '0\n'
+    exit 0
+  fi
+  exit 0
+fi
+cat >> "$MYSQL_LOG"
+exit 0
+""",
+                encoding="utf-8",
+            )
+            mysql.chmod(0o755)
+            env = os.environ.copy()
+            env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+            env["MYSQL_LOG"] = str(log)
+            env["AUTH_SCHEMA"] = "1"
+            env.pop("WOW_TREE", None)
+            env["WOW_SHORT"] = "vanilla"
+            env["WOW_KIND"] = "cmangos"
+            env["WOW_DB_KIND"] = "vmangos"
+            env["WOW_ROOT"] = str(realm)
+            env["MYSQL_PASSWORD"] = "secret"
+            env["MYSQL_USER"] = "wow"
+            proc = subprocess.run(
+                ["bash", str(init)],
+                cwd=ROOT,
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+            body = log.read_text(encoding="utf-8")
+            self.assertIn("WORLD_SQL_MARKER", body)
+            self.assertNotIn("LOGON_SQL_MARKER", body)
+            self.assertNotIn("CHARACTERS_SQL_MARKER", body)
+            self.assertNotIn("DROP DATABASE", body)
+            self.assertIn("accounts were left in place", proc.stdout)
 
 
 if __name__ == "__main__":

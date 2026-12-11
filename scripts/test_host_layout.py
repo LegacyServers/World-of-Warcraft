@@ -151,29 +151,76 @@ class CoreGuardTests(unittest.TestCase):
         cls.ops = load_ops()
 
     def test_reimport_refuses_vmangos_before_a_drop(self):
-        for kind in ("vmangos", "mangosthree", "none", ""):
+        for kind in ("none", ""):
             with self.assertRaises(self.ops.OpsError) as caught:
                 self.ops.assert_core_reimport_allowed(kind)
             self.assertIn("the core has no importer", str(caught.exception))
+        self.ops.assert_core_reimport_allowed("vmangos")
+        self.ops.assert_core_reimport_allowed("mangosthree")
         self.ops.assert_core_reimport_allowed("cmangos")
+        with self.assertRaises(self.ops.OpsError) as caught:
+            self.ops.decide_core_action("players", "keep", True, False)
+        self.assertIn("no safe world reimport", str(caught.exception))
         self.assertEqual(self.ops.decide_core_action("players", "reimport", False, False), "reimport")
-        env = os.environ.copy()
-        env["WOW_PLAYER_STATE"] = "players"
-        env.pop("WOW_CORE_DRY", None)
+        mod = self.ops.load_selector()
+        projects = {item.id: item for item in mod.load_projects()}
+        self.assertFalse(self.ops.world_safe(projects["vmangos"]))
+        self.assertFalse(self.ops.world_safe(projects["mangosthree"]))
         with tempfile.TemporaryDirectory() as tmp:
-            env["WOW_SELECTION_FILE"] = str(Path(tmp) / "selection.conf")
-            env["WOW_SERVERS_DIR"] = str(Path(tmp) / "servers")
-            env["WOW_BACKUP_DIR"] = str(Path(tmp) / "backups")
-            proc = subprocess.run(
-                [sys.executable, str(OPS), "core-set", "vanilla", "vmangos", "--on-data", "reimport"],
-                capture_output=True,
-                text=True,
-                check=False,
-                env=env,
+            root = Path(tmp)
+            bindir = root / "bin"
+            bindir.mkdir()
+            mysql_log = root / "mysql.log"
+            dump_log = root / "dump.log"
+            docker_log = root / "docker.log"
+            mysql = bindir / "mysql"
+            mysql.write_text(
+                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$MYSQL_LOG\"\nexit 0\n",
+                encoding="utf-8",
             )
-        self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-        self.assertIn("the core has no importer", proc.stderr)
-        self.assertNotIn("Dropped", proc.stdout + proc.stderr)
+            mysqldump = bindir / "mysqldump"
+            mysqldump.write_text(
+                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$DUMP_LOG\"\nprintf '%s\\n' '-- dump'\nexit 0\n",
+                encoding="utf-8",
+            )
+            docker = bindir / "docker"
+            docker.write_text(
+                "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$DOCKER_LOG\"\nexit 0\n",
+                encoding="utf-8",
+            )
+            for path in (mysql, mysqldump, docker):
+                path.chmod(0o755)
+            env = os.environ.copy()
+            env["WOW_PLAYER_STATE"] = "players"
+            env.pop("WOW_CORE_DRY", None)
+            env["PATH"] = f"{bindir}{os.pathsep}{env.get('PATH', '')}"
+            env["MYSQL_LOG"] = str(mysql_log)
+            env["DUMP_LOG"] = str(dump_log)
+            env["DOCKER_LOG"] = str(docker_log)
+            env["WOW_SELECTION_FILE"] = str(root / "selection.conf")
+            env["WOW_SERVERS_DIR"] = str(root / "servers")
+            env["WOW_BACKUP_DIR"] = str(root / "backups")
+            for short, project in (("vanilla", "vmangos"), ("cata", "mangosthree")):
+                proc = subprocess.run(
+                    [sys.executable, str(OPS), "core-set", short, project, "--on-data", "reimport"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=env,
+                )
+                combined = proc.stdout + proc.stderr
+                self.assertEqual(proc.returncode, 0, combined)
+                self.assertIn("auth database was not dropped", combined)
+                self.assertNotIn(f"{short}_auth", combined)
+            mysql_text = mysql_log.read_text(encoding="utf-8") if mysql_log.is_file() else ""
+            dump_text = dump_log.read_text(encoding="utf-8") if dump_log.is_file() else ""
+            self.assertNotIn("vanilla_auth", mysql_text)
+            self.assertNotIn("cata_auth", mysql_text)
+            self.assertNotIn("vanilla_auth", dump_text)
+            self.assertNotIn("cata_auth", dump_text)
+            self.assertIn("vanilla_world", mysql_text)
+            self.assertIn("cata_world", mysql_text)
+            self.assertIn("DROP DATABASE", mysql_text)
 
     def test_published_access_refuses_default_passwords_before_write(self):
         ops = self.ops

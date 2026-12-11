@@ -16,6 +16,20 @@ ROOT="${ROOT%/}"
 HOTFIX="${WOW_HOTFIX:-none}"
 DB_KIND="${WOW_DB_KIND:-}"
 
+# Missing world SQL must fail before wait_for_mysql and before any DROP.
+# head can SIGPIPE find; `|| true` keeps pipefail from hiding a real path.
+if [[ "$DB_KIND" == "vmangos" ]]; then
+  _vmangos_sql="$(find "${ROOT}/sql/dumps" -type f -iname 'mangos.sql' ! -path '*/old/*' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
+  if [[ -z "${_vmangos_sql}" || ! -f "${_vmangos_sql}" ]]; then
+    die "${SHORT}: vmangos world SQL is not on disk. Nothing was dropped."
+  fi
+fi
+if [[ "$DB_KIND" == "mangosthree" ]]; then
+  if [[ ! -d "${ROOT}/db/World" ]]; then
+    die "${SHORT}: mangosthree World directory is not on disk. Nothing was dropped."
+  fi
+fi
+
 wait_for_realm_volume "$ROOT"
 
 AUTH_DB="${SHORT}_auth"
@@ -632,15 +646,103 @@ cmangos_backfill_spells() {
   fi
 }
 
+# Setup/*.sql, then FullDB, then Updates, then any other SQL not already named.
+# A pipeline must not fill the file list: the loop would run in a subshell.
+import_sql_tree() {
+  local db="$1" dir="$2"
+  local list f path
+  local -a files=()
+  declare -A seen=()
+  [[ -d "$dir" ]] || return 1
+  list="$(mktemp)"
+  {
+    if [[ -d "${dir}/Setup" ]]; then
+      find "${dir}/Setup" -maxdepth 1 -type f \( -name '*.sql' -o -name '*.sql.gz' \) | LC_ALL=C sort
+      if [[ -d "${dir}/Setup/FullDB" ]]; then
+        find "${dir}/Setup/FullDB" -type f \( -name '*.sql' -o -name '*.sql.gz' \) | LC_ALL=C sort
+      fi
+    fi
+    if [[ -d "${dir}/Updates" ]]; then
+      find "${dir}/Updates" -type f \( -name '*.sql' -o -name '*.sql.gz' \) | LC_ALL=C sort
+    fi
+    find "$dir" -type f \( -name '*.sql' -o -name '*.sql.gz' \) | LC_ALL=C sort
+  } >"$list"
+  while IFS= read -r path; do
+    [[ -n "$path" ]] || continue
+    [[ -n "${seen[$path]+x}" ]] && continue
+    seen["$path"]=1
+    files+=("$path")
+  done <"$list"
+  rm -f "$list"
+  [[ ${#files[@]} -gt 0 ]] || return 1
+  for f in "${files[@]}"; do
+    import_sql_file "$db" "$f" || return 1
+  done
+}
+
+vmangos_world_sql() {
+  local f
+  f="$(find "${ROOT}/sql/dumps" -type f -iname 'mangos.sql' ! -path '*/old/*' 2>/dev/null | LC_ALL=C sort | head -n 1 || true)"
+  [[ -n "$f" && -f "$f" ]] || return 1
+  printf '%s\n' "$f"
+}
+
+# True when .reimport names a stamp init has not recorded yet.
+alt_world_reload() {
+  [[ -f "${ROOT}/.reimport" ]] || return 1
+  reimport_selects_importer "${ROOT}/.reimport"
+}
+
+import_vmangos() {
+  local world dir logon chars logs
+  world="$(vmangos_world_sql)" || die "${SHORT}: vmangos world SQL is not on disk. Nothing was dropped."
+  dir="$(dirname "$world")"
+  logon="${dir}/logon.sql"
+  chars="${dir}/characters.sql"
+  logs="${dir}/logs.sql"
+  # logon holds accounts. Never import it over an auth schema that is already there.
+  if ! auth_schema_present; then
+    [[ -f "$logon" && -f "$chars" ]] || die "${SHORT}: vmangos logon.sql or characters.sql is missing. Auth was not dropped."
+    import_sql_file "$AUTH_DB" "$logon" || die "Import failed: logon.sql"
+    import_sql_file "$CHARS_DB" "$chars" || die "Import failed: characters.sql"
+    if [[ -f "$logs" ]]; then
+      import_sql_file "$LOGS_DB" "$logs" || die "Import failed: logs.sql"
+    fi
+  else
+    log "Auth schema already present for ${SHORT} — accounts were left in place"
+  fi
+  if world_has_content && ! alt_world_reload; then
+    log "World content already present for ${SHORT}"
+    return 0
+  fi
+  import_sql_file "$WORLD_DB" "$world" || die "Import failed: mangos.sql"
+}
+
+import_mangosthree() {
+  local world="${ROOT}/db/World" realm="${ROOT}/db/Realm"
+  [[ -d "$world" ]] || die "${SHORT}: mangosthree World directory is not on disk. Nothing was dropped."
+  # Realm is the auth database. Do not load classic-db, and do not replace accounts.
+  if ! auth_schema_present; then
+    [[ -d "$realm" ]] || die "${SHORT}: mangosthree Realm directory is missing. Auth was not dropped."
+    import_sql_tree "$AUTH_DB" "$realm" || die "MaNGOS Three Realm import failed"
+  else
+    log "Auth schema already present for ${SHORT} — accounts were left in place"
+  fi
+  if world_has_content && ! alt_world_reload; then
+    log "World content already present for ${SHORT}"
+    return 0
+  fi
+  import_sql_tree "$WORLD_DB" "$world" || die "MaNGOS Three World import failed"
+}
+
 if [[ "$DB_KIND" == "vmangos" || "$DB_KIND" == "mangosthree" ]]; then
-  if [[ -f "${ROOT}/.reimport" ]]; then
-    die "${SHORT}: ${DB_KIND} has no automatic world import. Databases were dumped and dropped. Load that core's base SQL yourself, then remove servers/${SHORT}/.reimport. sql/updates/mangos was not applied."
-  fi
-  if already_imported && world_has_content; then
-    log "${SHORT}: ${DB_KIND} import is not automatic. Existing databases were left in place."
-    exit 0
-  fi
-  die "${SHORT}: ${DB_KIND} database import is not wired. Refusing to apply another core's SQL into this slot."
+  case "$DB_KIND" in
+    vmangos) import_vmangos ;;
+    mangosthree) import_mangosthree ;;
+  esac
+  mark_imported || die "Could not record import for ${SHORT}"
+  log "Database init complete for ${SHORT}"
+  exit 0
 fi
 
 run_base=0
