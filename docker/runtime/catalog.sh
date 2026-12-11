@@ -43,6 +43,8 @@ midnight|TrinityCore|trinity|wow-trinitycore|World-of-Warcraft-12.x.x|bnet|bnets
 cata-classic|TrinityCore-Cata-Classic|trinity|wow-trinitycore-cata-classic|World-of-Warcraft-4.4.2|bnet|bnetserver|worldserver|1119|8085|8081|127.0.0.15|3|hotfixes|Cataclysm Classic|TrinityCore/TrinityCore|cata_classic|bundled
 classic-era|TrinityCore-Classic|trinity|wow-trinitycore-classic|World-of-Warcraft-Classic|bnet|bnetserver|worldserver|1119|8085|8081|127.0.0.16|0|hotfixes|Classic Era|||bundled
 wotlk-classic|TrinityCore-WotLK-Classic|trinity|wow-trinitycore-wotlk-classic|World-of-Warcraft-3.4.3|bnet|bnetserver|worldserver|1119|8085|8081|127.0.0.17|2|hotfixes|Wrath Classic|TrinityCore/TrinityCore|TDB343|tdb-github
+forever|ForeverCore|trinity|wow-forevercore|WoWForeverStressTest|bnet|bnetserver|worldserver|1119|8085|8081|127.0.0.18|0|hotfixes|WoW Forever|||bundled
+turtle|tortoise-wow|cmangos|wow-tortoise-wow|World-of-Warcraft-1.18.1|legacy|realmd|mangosd|3724|8085|0|127.0.0.19|0|none|Turtle WoW|||bundled
 EOF
 }
 
@@ -192,6 +194,8 @@ catalog_fallback_ports() {
     cata-classic) FB_AUTH=11126; FB_WORLD=18097; FB_REST=18887; FB_WEB=19093 ;;
     classic-era)  FB_AUTH=11127; FB_WORLD=18098; FB_REST=18888; FB_WEB=19094 ;;
     wotlk-classic) FB_AUTH=11128; FB_WORLD=18099; FB_REST=18889; FB_WEB=19095 ;;
+    forever)      FB_AUTH=11129; FB_WORLD=18101; FB_REST=18890; FB_WEB=19096 ;;
+    turtle)       FB_AUTH=13729; FB_WORLD=18102; FB_REST=0; FB_WEB=19097 ;;
     *)            return 1 ;;
   esac
 }

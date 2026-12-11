@@ -327,8 +327,26 @@ def update_realmlist(auth_db: str, address: str, port: int, name: str) -> None:
     # World clears the offline bit later; do not leave the mismatch bit set.
     if "flag" in cols:
         assignments.append("flag=0")
-    mysql(sql=f"UPDATE {ident(auth_db)}.realmlist SET {', '.join(assignments)} WHERE id=1")
+    row_id = _realmlist_row_id(auth_db)
+    mysql(sql=f"UPDATE {ident(auth_db)}.realmlist SET {', '.join(assignments)} WHERE id={row_id}")
     print(f"==> realmlist {name} -> {address}:{port}")
+
+
+def _realmlist_row_id(auth_db: str) -> int:
+    """Forever auth keeps a single realm row at id 70.
+
+    The bundled seed still inserts id 1. Rename that only row. If both ids
+    exist, drop id 1 so the update does not leave two realm rows.
+    """
+    if env("WOW_SHORT") != "forever":
+        return 1
+    text = mysql(sql=f"SELECT id FROM {ident(auth_db)}.realmlist")
+    ids = [line.split("\t", 1)[0].strip() for line in text.splitlines() if line.strip()]
+    if ids == ["1"]:
+        mysql(sql=f"UPDATE {ident(auth_db)}.realmlist SET id=70 WHERE id=1")
+    elif "1" in ids and "70" in ids:
+        mysql(sql=f"DELETE FROM {ident(auth_db)}.realmlist WHERE id=1")
+    return 70
 
 
 # --- accounts -------------------------------------------------------------
