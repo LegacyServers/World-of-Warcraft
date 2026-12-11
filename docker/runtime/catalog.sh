@@ -15,8 +15,9 @@
 #  13  expansion      account.expansion value
 #  14  hotfix         hotfix db suffix: none | hotfix | hotfixes
 #  15  realm_name     realmlist display name
-#  16  db_repo        repos.sh key, or GitHub owner/repo for tdb-github
-#  17  db_branch      git ref, or TDB release tag/prefix (empty = newest release)
+#  16  db_repo        repos.sh key, or GitHub owner/repo for tdb-github and wod sql/base
+#  17  db_branch      git ref, or TDB release tag/prefix (empty = newest release).
+#                   wod is the core branch. It is not a TDB release tag.
 #  18  db_kind        bundled | cmangos | tdb-github | wod | skyfire | none
 #
 # shellcheck shell=bash
@@ -32,7 +33,7 @@ tbc|cmangos-tbc|cmangos|wow-cmangos-tbc|World-of-Warcraft-2.4.3|legacy|realmd|ma
 wotlk|azerothcore-wotlk|azerothcore|wow-azerothcore-wotlk|World-of-Warcraft-3.3.5a|legacy|authserver|worldserver|3724|8085|0|127.0.0.5|2|none|Wrath of the Lich King|||bundled
 cata|The-Cataclysm-Preservation-Project|trinity|wow-the-cataclysm-preservation-project|World-of-Warcraft-4.3.4|legacy|authserver|worldserver|3724|8085|0|127.0.0.6|3|hotfixes|Cataclysm|The-Cataclysm-Preservation-Project/TrinityCore||tdb-github
 mop|SkyFire_548|skyfire|wow-skyfire-548|World-of-Warcraft-5.4.8|legacy|authserver|worldserver|3724|8085|0|127.0.0.7|4|none|Mists of Pandaria|||skyfire
-wod|WodCore-Reforged|trinity|wow-wodcore-reforged|World-of-Warcraft-6.2.3|legacy|authserver|worldserver|1119|8085|0|127.0.0.8|5|hotfix|Warlords of Draenor|||wod
+wod|WodCore-Reforged|trinity|wow-wodcore-reforged|World-of-Warcraft-6.2.3|legacy|authserver|worldserver|1119|8085|0|127.0.0.8|5|hotfix|Warlords of Draenor|den13501/WodCore-Reforged|reforged|wod
 legion|TrinityCore-Legion|trinity|wow-trinitycore-legion|World-of-Warcraft-7.3.5|bnet|bnetserver|worldserver|1119|8085|8081|127.0.0.9|6|hotfixes|Legion|TrinityCore/TrinityCore|TDB735|tdb-github
 bfa|TrinityCore-BFA|trinity|wow-trinitycore-bfa|World-of-Warcraft-8.3.7|bnet|bnetserver|worldserver|1119|8085|8081|127.0.0.10|7|hotfixes|Battle for Azeroth|TrinityCore/TrinityCore|TDB837|tdb-github
 shadowlands|TrinityCore-Shadowlands|trinity|wow-trinitycore-shadowlands|World-of-Warcraft-9.2.7|bnet|bnetserver|worldserver|1119|8085|8081|127.0.0.11|8|hotfixes|Shadowlands|TrinityCore/TrinityCore|TDB927|tdb-github

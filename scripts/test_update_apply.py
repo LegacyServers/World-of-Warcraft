@@ -237,6 +237,12 @@ class ReleasePairTests(unittest.TestCase):
                 check=False,
                 env=env,
             )
+            self.assertEqual(wod.returncode, 0, wod.stderr)
+            self.assertNotIn("wod-local", wod.stdout)
+            self.assertIn("den13501/WodCore-Reforged:sql/base", wod.stdout)
+            # WoD may consult git for the core branch. Vanilla float must not.
+            if log.exists():
+                log.unlink()
             vanilla = subprocess.run(
                 [sys.executable, str(PAIR), "--short", "vanilla"],
                 capture_output=True,
@@ -251,12 +257,58 @@ class ReleasePairTests(unittest.TestCase):
                 check=False,
                 env=env,
             )
-            self.assertEqual(wod.stdout.strip(), "wod\treforged\tbranch\twod-local")
-            self.assertEqual(wod.returncode, 0, wod.stderr)
             self.assertEqual(vanilla.stdout.strip(), "float\tmaster\tbranch\tmaster")
             self.assertEqual(vanilla.returncode, 0, vanilla.stderr)
             self.assertEqual(unknown.returncode, 1)
             self.assertFalse(log.exists())
+
+    def test_wod_tracks_core_sql_base(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = os.environ.copy()
+            env.pop("WOW_FAKE_PAIRS", None)
+            env["WOW_SELECTION_FILE"] = str(root / "no-selection")
+            bindir = root / "bin"
+            bindir.mkdir()
+            git = bindir / "git"
+            git.write_text(
+                "#!/bin/sh\n"
+                f"printf '%s\\trefs/heads/reforged\\n' '{sha}'\n",
+                encoding="utf-8",
+            )
+            git.chmod(0o755)
+            env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
+            proc = subprocess.run(
+                [sys.executable, str(PAIR), "--short", "wod"],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            line = f"wod\t{sha}\tbranch\tden13501/WodCore-Reforged:sql/base"
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), line)
+            self.assertNotIn("wod-local", proc.stdout)
+
+            fake = root / "revs"
+            state = root / "state"
+            fake.mkdir()
+            state.mkdir()
+            (fake / "WodCore-Reforged").write_text(sha + "\n", encoding="utf-8")
+            env["WOW_FAKE_REVS"] = str(fake)
+            env["WOW_STATE_DIR"] = str(state)
+            env["WOW_FAKE_RUNNING"] = "0"
+            check = subprocess.run(
+                [str(UPDATE), "--check", "--only", "wod"],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(check.returncode, 0, check.stderr)
+            self.assertNotIn("wod local dump; no public newer release", check.stdout)
+            self.assertNotIn("wod-local", check.stdout + check.stderr)
 
     def test_newest_tag_without_core_tag_stays_pinned(self):
         original_tag = github_tdb.newest_tag

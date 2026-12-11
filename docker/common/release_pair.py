@@ -6,6 +6,7 @@ Usage:
 
 stdout: <mode>\\t<core_ref>\\t<kind>\\t<db_id>
 mode is float, pair, pinned, or wod. kind is branch or tag.
+WoD's database id is <owner/repo>:sql/base at the core branch tip.
 Exit 1 on an unknown short. Exit 0 otherwise.
 
 WOW_FAKE_PAIRS is a directory of <short> files. When <short> exists, that
@@ -86,6 +87,28 @@ printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     }
 
 
+def core_ref_sha(url: str, ref: str, kind: str) -> str:
+    """Commit at url+ref. Empty when git cannot see that ref."""
+    proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1" && repo_sha "$2" "$3" "$4"',
+            "bash",
+            str(REPOS),
+            url,
+            ref,
+            kind,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
 def core_has_tag(url: str, tag: str) -> bool:
     proc = subprocess.run(
         [
@@ -148,7 +171,16 @@ def resolve(short: str, state_dir: Path) -> str:
     if info is None:
         raise KeyError(short)
     if info["db_kind"] == "wod":
-        return f"wod\t{info['ref']}\t{info['kind']}\twod-local"
+        # sql/base lives on the core branch. A hand-dropped dump is not a pair,
+        # and this repo publishes no TDB release tag.
+        repo = info["db_repo"]
+        if not repo:
+            raise KeyError(short)
+        branch = info["db_branch"] or info["ref"]
+        kind = info["kind"] or "branch"
+        sha = core_ref_sha(info["url"], branch, kind)
+        ref = sha or branch
+        return f"wod\t{ref}\t{kind}\t{repo}:sql/base"
     prefix = None
     if info["db_kind"] == "tdb-github":
         prefix = frozen_prefix(info["db_branch"])

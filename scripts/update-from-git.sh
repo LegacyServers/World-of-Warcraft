@@ -113,6 +113,7 @@ fi
 catalog_select "${ONLY:-all}" || die "No expansions selected"
 
 mkdir -p "$STATE_DIR"
+mkdir -p "${ROOT}/.run"
 exec 9>"${ROOT}/.run/git-update.lock"
 if ! flock -n 9; then
   log "Another git update is already running"
@@ -153,6 +154,17 @@ install_present() {
   return 1
 }
 
+# A 40-hex pair ref is the core branch tip. Clone the branch, not the commit.
+pair_clone_ref() {
+  local ref="$1" kind="$2"
+  if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+    repo_lookup "$CATALOG_CORE" || return 1
+    printf '%s\t%s\n' "$REPO_REF" "$REPO_KIND"
+    return 0
+  fi
+  printf '%s\t%s\n' "$ref" "$kind"
+}
+
 resolve_pair() {
   local short="$1" line
   if [[ "$short" == "$RESOLVED_SHORT" ]]; then
@@ -179,7 +191,12 @@ core_rev() {
   if line="$(resolve_pair "$short")"; then
     IFS=$'\t' read -r mode ref kind _ <<<"$line"
   fi
-  sha="$(repo_sha "$REPO_URL" "$ref" "$kind")" || return 1
+  # WoD pairs store the core branch tip. That commit is already resolved.
+  if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
+    sha="$ref"
+  else
+    sha="$(repo_sha "$REPO_URL" "$ref" "$kind")" || return 1
+  fi
   # Module pins are part of the revision. A module change rebuilds that realm.
   if [[ -n "${CATALOG_MODULES:-}" ]]; then
     printf '%s+%s' "$sha" "$CATALOG_MODULES"
@@ -320,9 +337,6 @@ report_pair() {
   local old_line old_ref old_db
   local new_mode new_ref new_db
   IFS=$'\t' read -r new_mode new_ref _ new_db <<<"$new_line"
-  if [[ "$new_mode" == "wod" ]]; then
-    log "${short}: wod local dump; no public newer release"
-  fi
   old_line="$(read_state "${STATE_DIR}/${short}.pair" || true)"
   [[ -n "$old_line" ]] || return 0
   IFS=$'\t' read -r _ old_ref _ old_db <<<"$old_line"
@@ -417,7 +431,13 @@ update_built_cores() {
       continue
     fi
     log "${short}: core moved ${old_core} -> ${new_core}"
-    if apply_core_build "$short" "$pair_ref" "$pair_kind"; then
+    build_ref="$pair_ref"
+    build_kind="$pair_kind"
+    if [[ -n "$pair_ref" ]]; then
+      mapped="$(pair_clone_ref "$pair_ref" "$pair_kind")" || { failed+=("$short"); continue; }
+      IFS=$'\t' read -r build_ref build_kind <<<"$mapped"
+    fi
+    if apply_core_build "$short" "$build_ref" "$build_kind"; then
       # Record the compile before the health check so a failed restart is not rebuilt.
       record_built_rev "$short" "$new_core"
       if apply_core_restart "$short"; then
@@ -585,7 +605,13 @@ for short in "${SELECTED[@]}"; do
 
   ok=1
   if [[ "$core_changed" -eq 1 ]]; then
-    if apply_core_build "$short" "$pair_ref" "$pair_kind"; then
+    build_ref="$pair_ref"
+    build_kind="$pair_kind"
+    if [[ -n "$pair_ref" ]]; then
+      mapped="$(pair_clone_ref "$pair_ref" "$pair_kind")" || { failed+=("$short"); continue; }
+      IFS=$'\t' read -r build_ref build_kind <<<"$mapped"
+    fi
+    if apply_core_build "$short" "$build_ref" "$build_kind"; then
       record_built_rev "$short" "$new_core"
       if [[ "$NO_RESTART" -eq 0 ]]; then
         apply_core_restart "$short" || ok=0
