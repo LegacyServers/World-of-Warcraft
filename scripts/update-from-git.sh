@@ -113,6 +113,7 @@ fi
 catalog_select "${ONLY:-all}" || die "No expansions selected"
 
 mkdir -p "$STATE_DIR"
+mkdir -p "${ROOT}/.run"
 exec 9>"${ROOT}/.run/git-update.lock"
 if ! flock -n 9; then
   log "Another git update is already running"
