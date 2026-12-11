@@ -3,18 +3,22 @@
 
 from __future__ import annotations
 
+import builtins
 import importlib.util
+import io
 import os
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP = ROOT / "setup.sh"
 OPS = ROOT / "scripts" / "setup_ops.py"
+MENU = ROOT / "scripts" / "setup_menu.py"
 POST = ROOT / "docker" / "runtime" / "post-setup.py"
 UPDATE = ROOT / "scripts" / "update-from-git.sh"
 HOST = ROOT / "scripts" / "host-setup.sh"
@@ -144,6 +148,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("refuse", proc.stdout)
 
     def test_update_check_prints_drift_and_does_not_build(self):
+        (ROOT / ".run").mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "revs"
             state = Path(tmp) / "state"
@@ -204,6 +209,7 @@ class UpdateBuiltTests(unittest.TestCase):
         return env, marker
 
     def test_rebuilds_only_a_core_that_moved(self):
+        (ROOT / ".run").mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
             env, marker = self._env(tmp)
             state = Path(env["WOW_STATE_DIR"])
@@ -229,6 +235,7 @@ class UpdateBuiltTests(unittest.TestCase):
             self.assertNotIn("fetch-db", proc.stdout)
 
     def test_unchanged_and_unrecorded_cores_are_not_built(self):
+        (ROOT / ".run").mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
             env, marker = self._env(tmp)
             state = Path(env["WOW_STATE_DIR"])
@@ -261,6 +268,7 @@ class UpdateBuiltTests(unittest.TestCase):
             self.assertFalse((state / "vanilla.built").exists())
 
     def test_a_realm_that_was_never_built_is_skipped(self):
+        (ROOT / ".run").mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
             env, marker = self._env(tmp)
             env["WOW_SERVERS_DIR"] = str(Path(tmp) / "empty")
@@ -300,6 +308,53 @@ class UpdateBuiltTests(unittest.TestCase):
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("--built --only wotlk", proc.stdout)
+
+    def test_menu_apply_requires_confirm(self):
+        menu = load(MENU, "setup_menu_apply")
+        short = "wotlk"
+        seen: list[list[str]] = []
+
+        def fake_run(args: list[str]) -> int:
+            seen.append(list(args))
+            return 0
+
+        def drive(answers: list[str]) -> list[list[str]]:
+            queued = iter(answers)
+            seen.clear()
+
+            def fake_input(prompt: str = "") -> str:
+                try:
+                    return next(queued)
+                except StopIteration as exc:
+                    raise AssertionError(f"menu asked again: {prompt}") from exc
+
+            original_run = menu.run
+            original_input = builtins.input
+            menu.run = fake_run
+            builtins.input = fake_input
+            try:
+                with redirect_stdout(io.StringIO()):
+                    menu.updates()
+            finally:
+                menu.run = original_run
+                builtins.input = original_input
+            return list(seen)
+
+        skip = drive(["3", short, "skip", ""])
+        self.assertEqual(skip, [["update", "apply", short, "--db", "skip"]])
+        self.assertNotIn("--confirm", skip[0])
+
+        world = drive(["3", short, "world", short, ""])
+        self.assertEqual(
+            world,
+            [["update", "apply", short, "--db", "world", "--confirm", short]],
+        )
+
+        full = drive(["3", short, "full", short, ""])
+        self.assertEqual(
+            full,
+            [["update", "apply", short, "--db", "full", "--confirm", short]],
+        )
 
 
 class HostSetupTests(unittest.TestCase):
