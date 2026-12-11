@@ -43,6 +43,9 @@ KEEP_ROOT = {
 }
 KEEP_ETC = {"maps", "navs", "mdx", "wmo_liquids", "wmo_geometry"}
 UNSAFE_WORLD = {"vmangos", "mangosthree", "none", ""}
+# keep stays refused for every UNSAFE_WORLD kind. Reimport is a separate gate.
+NO_IMPORTER = {"none", ""}
+WORLD_REIMPORT_KEEP_AUTH = {"vmangos", "mangosthree"}
 WEAK_PASSWORDS = {"wow", "admin"}
 FIRST_RUN_PASSWORD_KEYS = ("MYSQL_PASSWORD", "ACCOUNT_PASSWORD")
 
@@ -100,11 +103,50 @@ def world_safe(project) -> bool:
 def assert_core_reimport_allowed(db_kind: str) -> None:
     """Refuse a full reimport before any dump or drop.
 
-    vmangos, mangosthree, none, and an empty db_kind have no importer.
-    keep is still rejected by world_safe inside decide_core_action.
+    none and an empty db_kind have no importer.
+    vmangos and mangosthree may reimport the world. Their auth database is
+    not dropped. keep is still rejected by world_safe inside decide_core_action.
     """
-    if (db_kind or "") in UNSAFE_WORLD:
+    if (db_kind or "") in NO_IMPORTER:
         raise OpsError("the core has no importer. Nothing was dropped.")
+
+
+def reimport_world_keep_auth(mod, short: str) -> int:
+    """Dump and drop world databases. Never drop an auth database."""
+    names = [
+        name
+        for name in mod.catalog_databases(short)
+        if name.endswith("_world") or name.rsplit("_", 1)[-1] in {"hotfix", "hotfixes"}
+    ]
+    stamp_name = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    dest = mod.backups_dir() / short / stamp_name
+    try:
+        dumped = mod.dump_databases(names, dest)
+    except Exception as exc:
+        if exc.__class__.__name__ == "SelectionError":
+            print(str(exc), file=sys.stderr)
+            return 1
+        raise
+    if dumped and mod.drop_databases([name for name, _path in dumped]) != 0:
+        print(f"Dumps remain in {dest}. The auth database was not dropped.", file=sys.stderr)
+        return 1
+    marker = mod.servers_dir() / short / ".reimport"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(stamp_name + "\n", encoding="utf-8")
+    if dumped:
+        print(f"Dumped {short} to {dest}")
+    else:
+        print(f"{short}: no world database to dump. Nothing was dropped.")
+    print(f"{short}: auth database was not dropped.")
+    print(f"Wrote {marker}. The next init imports the world and leaves accounts in place.")
+    return 0
+
+
+def reimport_realm(mod, short: str, db_kind: str) -> int:
+    """Reimport one realm. vmangos and mangosthree keep the auth database."""
+    if (db_kind or "") in WORLD_REIMPORT_KEEP_AUTH:
+        return reimport_world_keep_auth(mod, short)
+    return mod.reimport(short)
 
 
 def effective_access(env: dict[str, str] | None = None) -> str:
@@ -682,7 +724,7 @@ def cmd_core_set(short: str, project_id: str, on_data: str, modules: list[str] |
         os.environ["WOW_BACKUP_DIR"] = str(backup_dir(create=True))
         forget_init(short)
         if action == "reimport":
-            code = mod.reimport(short)
+            code = reimport_realm(mod, short, project.db_kind)
             if code != 0:
                 return code
         else:
@@ -843,6 +885,11 @@ def cmd_world_drop(short: str, confirm: str) -> int:
     return 0
 
 
+def _active_db_kind(mod, short: str) -> str:
+    project = mod.active_project(short, mod.load_projects(), mod.load_selection())
+    return project.db_kind or ""
+
+
 def _character_names(mod, short: str) -> list[str]:
     realms = {item.short: item for item in mod.load_catalog()}
     realm = realms.get(short)
@@ -922,7 +969,7 @@ def cmd_erase(scope: str, short: str, confirm: str) -> int:
     if scope == "databases":
         os.environ["WOW_BACKUP_DIR"] = str(backup_dir(create=True))
         forget_init(short)
-        return mod.reimport(short)
+        return reimport_realm(mod, short, _active_db_kind(mod, short))
     if scope == "characters":
         forget_init(short)
         names = _character_names(mod, short)
@@ -941,7 +988,7 @@ def cmd_erase(scope: str, short: str, confirm: str) -> int:
     if scope == "realm":
         forget_init(short)
         os.environ["WOW_BACKUP_DIR"] = str(backup_dir(create=True))
-        code = mod.reimport(short)
+        code = reimport_realm(mod, short, _active_db_kind(mod, short))
         if code != 0:
             return code
         erase_maps(short)
