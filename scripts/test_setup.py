@@ -148,6 +148,7 @@ class CommandTests(unittest.TestCase):
         self.assertIn("refuse", proc.stdout)
 
     def test_update_check_prints_drift_and_does_not_build(self):
+        (ROOT / ".run").mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "revs"
             state = Path(tmp) / "state"
@@ -208,6 +209,7 @@ class UpdateBuiltTests(unittest.TestCase):
         return env, marker
 
     def test_rebuilds_only_a_core_that_moved(self):
+        (ROOT / ".run").mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
             env, marker = self._env(tmp)
             state = Path(env["WOW_STATE_DIR"])
@@ -233,6 +235,7 @@ class UpdateBuiltTests(unittest.TestCase):
             self.assertNotIn("fetch-db", proc.stdout)
 
     def test_unchanged_and_unrecorded_cores_are_not_built(self):
+        (ROOT / ".run").mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
             env, marker = self._env(tmp)
             state = Path(env["WOW_STATE_DIR"])
@@ -265,6 +268,7 @@ class UpdateBuiltTests(unittest.TestCase):
             self.assertFalse((state / "vanilla.built").exists())
 
     def test_a_realm_that_was_never_built_is_skipped(self):
+        (ROOT / ".run").mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory() as tmp:
             env, marker = self._env(tmp)
             env["WOW_SERVERS_DIR"] = str(Path(tmp) / "empty")
