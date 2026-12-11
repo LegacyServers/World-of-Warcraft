@@ -12,6 +12,7 @@ import argparse
 import importlib.util
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -41,6 +42,8 @@ KEEP_ROOT = {
 }
 KEEP_ETC = {"maps", "navs", "mdx", "wmo_liquids", "wmo_geometry"}
 UNSAFE_WORLD = {"vmangos", "mangosthree", "none", ""}
+WEAK_PASSWORDS = {"wow", "admin"}
+FIRST_RUN_PASSWORD_KEYS = ("MYSQL_PASSWORD", "ACCOUNT_PASSWORD")
 
 
 class OpsError(Exception):
@@ -193,18 +196,85 @@ def resource_warnings(mem_kb: int, free_bytes: int) -> list[str]:
     return found
 
 
-def read_env(path: Path | None = None) -> dict[str, str]:
-    target = path or ENV_FILE
+def parse_env_text(text: str) -> dict[str, str]:
     found: dict[str, str] = {}
-    if not target.is_file():
-        return found
-    for raw in target.read_text(encoding="utf-8", errors="replace").splitlines():
+    for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
         found[key.strip()] = value.strip().strip('"').strip("'")
     return found
+
+
+def read_env(path: Path | None = None) -> dict[str, str]:
+    target = path or ENV_FILE
+    if not target.is_file():
+        return {}
+    return parse_env_text(target.read_text(encoding="utf-8", errors="replace"))
+
+
+def _new_password() -> str:
+    while True:
+        value = secrets.token_hex(16)
+        if value not in WEAK_PASSWORDS:
+            return value
+
+
+def _render_env(text: str, updates: dict[str, str]) -> str:
+    lines = text.splitlines()
+    seen: set[str] = set()
+    out: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in line:
+            key = line.split("=", 1)[0].strip()
+            if key in updates:
+                out.append(f"{key}={updates[key]}")
+                seen.add(key)
+                continue
+        out.append(line)
+    for key, value in updates.items():
+        if key not in seen:
+            out.append(f"{key}={value}")
+    return "\n".join(out) + "\n"
+
+
+def _write_env_private(target: Path, text: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text, encoding="utf-8")
+    os.chmod(target, 0o600)
+
+
+def generate_first_run_passwords(path: Path | None = None) -> None:
+    """Replace missing or default MariaDB and GM passwords once.
+
+    Prints each new value as one stdout line. A later call with neither
+    password equal to wow or admin prints nothing and leaves the file alone.
+    """
+    target = path or ENV_FILE
+    if target.is_file():
+        original = target.read_text(encoding="utf-8", errors="replace")
+    else:
+        example = target.parent / ".env.example"
+        original = example.read_text(encoding="utf-8", errors="replace") if example.is_file() else ""
+    found = parse_env_text(original)
+    updates: dict[str, str] = {}
+    for key in FIRST_RUN_PASSWORD_KEYS:
+        current = found.get(key)
+        if current is None or current in WEAK_PASSWORDS:
+            updates[key] = _new_password()
+    if not updates:
+        return
+    _write_env_private(target, _render_env(original, updates))
+    for key in FIRST_RUN_PASSWORD_KEYS:
+        if key in updates:
+            print(f"generated {key} {updates[key]}")
+
+
+def cmd_generate_passwords() -> int:
+    generate_first_run_passwords()
+    return 0
 
 
 def update_env(updates: dict[str, str], path: Path | None = None) -> None:
@@ -995,6 +1065,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Operator actions for setup.sh")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("doctor")
+    sub.add_parser("generate-passwords")
     sub.add_parser("clients")
     players = sub.add_parser("players")
     players.add_argument("short")
@@ -1045,6 +1116,8 @@ def main(argv: list[str]) -> int:
     try:
         if args.cmd == "doctor":
             return cmd_doctor()
+        if args.cmd == "generate-passwords":
+            return cmd_generate_passwords()
         if args.cmd == "clients":
             return cmd_clients()
         if args.cmd == "players":
