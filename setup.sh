@@ -72,6 +72,10 @@ log()  { printf '==> %s\n' "$*"; }
 warn() { printf 'WARNING: %s\n' "$*" >&2; }
 die()  { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+generate_first_run_passwords() {
+  "${OPS[@]}" generate-passwords
+}
+
 usage() {
   awk '
     NR == 1 { next }
@@ -675,6 +679,7 @@ one_realm() {
 if [[ $# -eq 0 ]]; then
   if [[ -t 0 && -t 1 ]]; then
     command -v python3 >/dev/null || die "python3 is required to open the menu. Run ./setup.sh host"
+    generate_first_run_passwords
     exec python3 "${ROOT}/scripts/setup_menu.py"
   fi
   usage >&2
@@ -694,10 +699,12 @@ esac
 case "$CMD" in
   menu)
     [[ -t 0 && -t 1 ]] || { usage >&2; exit 2; }
+    generate_first_run_passwords
     exec python3 "${ROOT}/scripts/setup_menu.py"
     ;;
   doctor) "${OPS[@]}" doctor ;;
   host)
+    generate_first_run_passwords
     "${ROOT}/scripts/install-packages.sh"
     "${ROOT}/scripts/host-setup.sh"
     ;;

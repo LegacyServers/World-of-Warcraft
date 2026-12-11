@@ -230,6 +230,93 @@ class CoreGuardTests(unittest.TestCase):
         self.assertIn("disk", ops.resource_warnings(8 * 1024 * 1024, 19 * 1024**3))
         self.assertNotIn("disk", ops.resource_warnings(8 * 1024 * 1024, 20 * 1024**3))
 
+    def test_first_run_generates_passwords(self):
+        ops = self.ops
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            example = root / ".env.example"
+            example_text = (
+                "MYSQL_USER=wow\nMYSQL_PASSWORD=wow\nACCOUNT_NAME=admin\n"
+                "ACCOUNT_PASSWORD=admin\nACCESS=loopback\n"
+            )
+            example.write_text(example_text, encoding="utf-8")
+            env_path = root / ".env"
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                ops.generate_first_run_passwords(env_path)
+            printed = buf.getvalue().splitlines()
+            self.assertEqual(
+                [line.split(" ", 2)[1] for line in printed],
+                ["MYSQL_PASSWORD", "ACCOUNT_PASSWORD"],
+            )
+            values = {}
+            for line in printed:
+                self.assertRegex(line, r"^generated (MYSQL_PASSWORD|ACCOUNT_PASSWORD) \S+$")
+                _word, key, value = line.split(" ", 2)
+                values[key] = value
+                self.assertNotIn(value, {"wow", "admin"})
+            self.assertNotEqual(values["MYSQL_PASSWORD"], values["ACCOUNT_PASSWORD"])
+            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+            text = env_path.read_text(encoding="utf-8")
+            self.assertIn(f"MYSQL_PASSWORD={values['MYSQL_PASSWORD']}", text)
+            self.assertIn(f"ACCOUNT_PASSWORD={values['ACCOUNT_PASSWORD']}", text)
+            self.assertNotIn("MYSQL_PASSWORD=wow", text)
+            self.assertNotIn("ACCOUNT_PASSWORD=admin", text)
+            self.assertIn("MYSQL_USER=wow", text)
+            self.assertIn("ACCOUNT_NAME=admin", text)
+            self.assertEqual(example.read_text(encoding="utf-8"), example_text)
+            before = env_path.read_bytes()
+            before_mtime = env_path.stat().st_mtime_ns
+            again = io.StringIO()
+            with contextlib.redirect_stdout(again):
+                ops.generate_first_run_passwords(env_path)
+            self.assertEqual(again.getvalue(), "")
+            self.assertEqual(env_path.read_bytes(), before)
+            self.assertEqual(env_path.stat().st_mtime_ns, before_mtime)
+
+            env_path.write_text(
+                "MYSQL_PASSWORD=wow\nACCOUNT_PASSWORD=admin\nKEEP=1\n",
+                encoding="utf-8",
+            )
+            os.chmod(env_path, 0o644)
+            replaced = io.StringIO()
+            with contextlib.redirect_stdout(replaced):
+                ops.generate_first_run_passwords(env_path)
+            lines = replaced.getvalue().splitlines()
+            self.assertEqual(len(lines), 2)
+            mysql_pw = lines[0].split(" ", 2)[2]
+            account_pw = lines[1].split(" ", 2)[2]
+            self.assertTrue(lines[0].startswith("generated MYSQL_PASSWORD "))
+            self.assertTrue(lines[1].startswith("generated ACCOUNT_PASSWORD "))
+            self.assertNotIn(mysql_pw, {"wow", "admin"})
+            self.assertNotIn(account_pw, {"wow", "admin"})
+            self.assertEqual(env_path.stat().st_mode & 0o777, 0o600)
+            body = env_path.read_text(encoding="utf-8")
+            self.assertIn(f"MYSQL_PASSWORD={mysql_pw}\n", body)
+            self.assertIn(f"ACCOUNT_PASSWORD={account_pw}\n", body)
+            self.assertIn("KEEP=1\n", body)
+            self.assertNotIn("=wow", body)
+            self.assertNotIn("=admin", body)
+
+        setup = (ROOT / "setup.sh").read_text(encoding="utf-8")
+        self.assertIn('"${OPS[@]}" generate-passwords', setup)
+
+        def between(start: str, end: str) -> str:
+            begin = setup.index(start)
+            finish = setup.index(end, begin)
+            return setup[begin:finish]
+
+        noargs = between("if [[ $# -eq 0 ]]; then", "usage >&2")
+        menu = between("  menu)", "  doctor)")
+        host = between("  host)", "  setup)")
+        call_then_exec = r"generate_first_run_passwords\n\s+exec python3"
+        self.assertRegex(noargs, call_then_exec)
+        self.assertRegex(menu, call_then_exec)
+        self.assertRegex(
+            host,
+            r"generate_first_run_passwords\n\s+\"\$\{ROOT\}/scripts/install-packages\.sh\"",
+        )
+
     def test_volume_env_replaces_the_dotenv_mount(self):
         with tempfile.TemporaryDirectory() as tmp:
             vol = Path(tmp) / "volume.env"
